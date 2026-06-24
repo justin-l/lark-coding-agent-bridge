@@ -52,15 +52,17 @@ lark-channel-bridge run
 
 ```bash
 lark-channel-bridge run --app-id cli_xxx
-# 或直接初始化并启动后台服务
-lark-channel-bridge start --app-id cli_xxx
 ```
 
 Lark 国际版应用可加 `--tenant lark`。
 
-## 后台运行
+## 可选后台服务
 
-`run` 适合首次配置和前台调试。确认 bot 能正常收发消息后，先用 `Ctrl-C` 停掉前台进程，再用系统服务常驻后台：
+`run` 适合首次配置、前台调试，以及 Codex Desktop 接管会话。Desktop
+handoff/history-sync 模式不需要 Desktop socket、Codex Desktop proxy 或系统 daemon；
+需要飞书继续绑定 session 时，保持这个前台 bridge 进程运行即可。
+
+无人值守部署时，可以先用 `Ctrl-C` 停掉前台进程，再用系统服务常驻后台：
 
 ```bash
 lark-channel-bridge start
@@ -92,15 +94,15 @@ daemon 日志在 `~/.lark-channel/profiles/<profile>/logs/daemon/`。
 默认情况下，bridge 使用当前激活的 profile；可以通过 `profile use <name>` 切换。每个 profile 会维护独立的应用凭据、会话、工作目录和日志。只有在需要同时连接多个 PersonalAgent 应用，或分别运行 Claude 和 Codex 时，才需要创建多个 profile：
 
 ```bash
-lark-channel-bridge start --profile claude --agent claude
-lark-channel-bridge start --profile codex --agent codex
+lark-channel-bridge run --profile claude --agent claude
+lark-channel-bridge run --profile codex --agent codex
 ```
 
-例如只重启 Codex bot：
+例如查看或停止前台 Codex bridge：
 
 ```bash
-lark-channel-bridge restart --profile codex
-lark-channel-bridge status --profile codex
+lark-channel-bridge ps
+lark-channel-bridge kill <id|#>
 ```
 
 ## 命令速查
@@ -123,6 +125,12 @@ lark-channel-bridge --help
 动态读取：`CODEX_THREAD_ID` 是当前 Desktop session，启动前的 `pwd` 是当前项目。
 不要把某次启动的 thread id 或路径写成固定配置。bridge 会等飞书里第一条允许处理
 的消息进来，先绑定到这个 Desktop session，发送摘要，然后继续正常回复这条消息。
+
+Codex Desktop 绑定采用“飞书接管当前上下文”的历史同步模式：飞书消息会续写绑定的
+Codex thread，回复发回飞书，并把用户消息/回复写入该 session 历史；不要求、也不保证
+当前打开的 Desktop 前端对话框实时显示这些外部消息，也不会监听 Codex Desktop 的
+app-server control socket。重新打开或刷新对应 session 后，应能在历史中看到飞书侧
+继续工作的内容。
 
 `profile use <name>` 会切换后续默认启动使用的 profile。需要同时跑 Claude / Codex 两个 bot、连接多套 PersonalAgent 应用，或做脚本化部署时，再使用这些 profile 管理命令：
 

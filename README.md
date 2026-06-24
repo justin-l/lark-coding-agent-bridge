@@ -52,15 +52,19 @@ If you already have a PersonalAgent app, pass `--app-id` during initialization t
 
 ```bash
 lark-channel-bridge run --app-id cli_xxx
-# or initialize and start the background service directly
-lark-channel-bridge start --app-id cli_xxx
 ```
 
 For Lark global apps, add `--tenant lark`.
 
-## Background service
+## Optional background service
 
-Use `run` for first-run setup and foreground debugging. After the bot can send and receive messages, stop the foreground process with `Ctrl-C`, then use an OS-managed service for background operation:
+Use `run` for first-run setup, foreground debugging, and Codex Desktop handoff
+sessions. The Desktop handoff/history-sync mode does not need a Desktop socket,
+Codex Desktop proxy, or OS-managed daemon; keep the foreground bridge process
+running while you want Feishu/Lark to continue the bound session.
+
+For unattended deployments, you can stop the foreground process with `Ctrl-C`
+and use an OS-managed service:
 
 ```bash
 lark-channel-bridge start
@@ -92,15 +96,15 @@ Daemon logs are under `~/.lark-channel/profiles/<profile>/logs/daemon/`.
 By default, the bridge starts with the currently selected profile. Use `profile use <name>` to change it. Each profile keeps its own app credentials, sessions, working directories, and logs. Create multiple profiles only when you need to connect multiple PersonalAgent apps, or run Claude and Codex as separate bots:
 
 ```bash
-lark-channel-bridge start --profile claude --agent claude
-lark-channel-bridge start --profile codex --agent codex
+lark-channel-bridge run --profile claude --agent claude
+lark-channel-bridge run --profile codex --agent codex
 ```
 
-For example, to restart only the Codex bot:
+For example, to inspect or stop the foreground Codex bridge:
 
 ```bash
-lark-channel-bridge restart --profile codex
-lark-channel-bridge status --profile codex
+lark-channel-bridge ps
+lark-channel-bridge kill <id|#>
 ```
 
 ## Commands
@@ -124,6 +128,13 @@ start command; do not hard-code a thread id or path from a previous run. The
 bridge waits for the first allowed Feishu/Lark message, binds that chat to the
 provided Desktop thread and workspace, sends the summary into the same chat, then
 continues with the normal reply to the message.
+
+Codex Desktop binding uses a handoff/history-sync model: Feishu/Lark messages
+continue the bound Codex thread, replies are sent back to Feishu/Lark, and the
+message/reply history is written into that session. It does not require or
+guarantee real-time rendering in the currently open Desktop chat pane, and it
+does not listen to Codex Desktop's app-server control socket. Reopening or
+refreshing the bound session should show the Feishu/Lark continuation in history.
 
 `profile use <name>` changes the profile used by later default starts. Use these profile management commands when running separate Claude / Codex bots, connecting multiple PersonalAgent apps, or doing scripted deployment:
 

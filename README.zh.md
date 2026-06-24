@@ -109,11 +109,20 @@ lark-channel-bridge status --profile codex
 
 ```text
 lark-channel-bridge run [--profile <name>] [--agent claude|codex] [--workspace <path>] [-c <config>]
+                        [--bootstrap-summary <markdown>] [--bootstrap-thread-id <threadId>]
+                        [--bootstrap-workspace <path>]
 lark-channel-bridge migrate [--profile <name>] [--agent claude|codex]
 lark-channel-bridge ps
 lark-channel-bridge kill <id|#>
 lark-channel-bridge --help
 ```
+
+从 Codex Desktop 当前对话启动 bridge 时，可以用 `--bootstrap-summary` 带上当前
+对话摘要，并用 `--bootstrap-thread-id` / `--bootstrap-workspace` 绑定“发出启动指令
+的那个 Desktop session 和项目目录”。这两个值应在启动命令所在的 Codex turn 里
+动态读取：`CODEX_THREAD_ID` 是当前 Desktop session，启动前的 `pwd` 是当前项目。
+不要把某次启动的 thread id 或路径写成固定配置。bridge 会等飞书里第一条允许处理
+的消息进来，先绑定到这个 Desktop session，发送摘要，然后继续正常回复这条消息。
 
 `profile use <name>` 会切换后续默认启动使用的 profile。需要同时跑 Claude / Codex 两个 bot、连接多套 PersonalAgent 应用，或做脚本化部署时，再使用这些 profile 管理命令：
 
@@ -138,6 +147,11 @@ lark-channel-bridge profile export <name> --include-secrets --yes
 |---|---|
 | `/new`, `/reset` | 清空当前会话 |
 | `/cd <path>` | 切换工作目录并重置会话 |
+| `/project list` | 按最近 Codex Desktop thread 的工作目录列出项目 |
+| `/project use <名称\|序号\|路径>` | 切换项目并重置当前 session 绑定 |
+| `/session list` | 列出当前项目下的 Codex Desktop session |
+| `/session use <名称\|序号\|短ID>` | 按展示名、列表序号或短 thread id 切换 Codex Desktop session |
+| `/session new` | 清空当前 Codex session 绑定；下一条普通消息会创建新 session |
 | `/ws list` | 列出命名工作空间 |
 | `/ws save <name>` | 把当前工作目录保存为命名工作空间 |
 | `/ws use <name>` | 切换到命名工作空间 |

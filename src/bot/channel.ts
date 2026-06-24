@@ -43,8 +43,9 @@ import {
   toPolicyAttachment,
   toPromptAttachment,
 } from '../media/attachment';
-import { canUseDm, canUseGroup } from '../policy/access';
+import { canUseDm, canUseGroup, type AccessDecision } from '../policy/access';
 import type { ScopeContext } from '../policy/run-policy';
+import { resolveWorkingDirectory } from '../policy/workspace';
 import { createOwnerRefreshController } from '../policy/owner';
 import { RunExecutor } from '../runtime/run-executor';
 import type { SessionCatalog } from '../session/catalog';
@@ -122,6 +123,106 @@ export function shouldSuppressSdkErrorLog(args: unknown[]): boolean {
   return args.some(isSuppressedSdkMessage);
 }
 
+interface FirstMessageBootstrapSummaryArgs {
+  channel: LarkChannel;
+  msg: NormalizedMessage;
+  chatMode: ChatMode;
+}
+
+type FirstMessageBootstrapSummarySender = (
+  args: FirstMessageBootstrapSummaryArgs,
+) => Promise<void>;
+
+interface FirstMessageBootstrapSessionArgs {
+  msg: NormalizedMessage;
+  scope: string;
+  chatMode: ChatMode;
+  workspaces: WorkspaceStore;
+  sessionCatalog?: SessionCatalog;
+  controls: Controls;
+  access: AccessDecision;
+}
+
+type FirstMessageBootstrapSessionBinder = (
+  args: FirstMessageBootstrapSessionArgs,
+) => Promise<void>;
+
+export function createFirstMessageBootstrapSummarySender(
+  summary: string | undefined,
+): FirstMessageBootstrapSummarySender | undefined {
+  const trimmed = summary?.trim();
+  if (!trimmed) return undefined;
+  let claimed = false;
+  return async ({ channel, msg, chatMode }) => {
+    if (claimed) return;
+    claimed = true;
+    const sendOpts = {
+      replyTo: msg.messageId,
+      ...(chatMode === 'topic' && msg.threadId ? { replyInThread: true } : {}),
+    };
+    try {
+      await channel.send(
+        msg.chatId,
+        {
+          markdown: [`🟢 **Codex bridge 已启动**`, '', trimmed].join('\n'),
+        },
+        sendOpts,
+      );
+      log.info('bootstrap', 'summary-sent', { chatId: msg.chatId.slice(0, 8) });
+    } catch (err) {
+      log.warn('bootstrap', 'summary-send-failed', { err: String(err) });
+    }
+  };
+}
+
+export function createFirstMessageBootstrapSessionBinder(input: {
+  threadId?: string;
+  workspace?: string;
+}): FirstMessageBootstrapSessionBinder | undefined {
+  const threadId = input.threadId?.trim();
+  const workspace = input.workspace?.trim();
+  if (!threadId && !workspace) return undefined;
+  let claimed = false;
+  return async (args) => {
+    if (claimed) return;
+    claimed = true;
+
+    let cwdRealpath: string | undefined;
+    if (workspace) {
+      const resolved = await resolveWorkingDirectory(workspace);
+      if (!resolved.ok) {
+        log.warn('bootstrap', 'workspace-bind-failed', {
+          workspace,
+          reason: resolved.reason,
+        });
+      } else {
+        cwdRealpath = resolved.cwdRealpath;
+        args.workspaces.setCwd(args.scope, cwdRealpath);
+      }
+    }
+
+    if (!threadId || !args.sessionCatalog || !cwdRealpath) return;
+    const identity = await commandSessionCatalogIdentity({
+      msg: args.msg,
+      scope: args.scope,
+      mode: args.chatMode,
+      workspaces: args.workspaces,
+      controls: args.controls,
+      access: args.access,
+    });
+    if (identity?.agentId !== 'codex') return;
+    args.sessionCatalog.upsertActive({
+      ...identity,
+      threadId,
+    });
+    log.info('bootstrap', 'session-bound', {
+      scope: args.scope,
+      threadId,
+      cwd: cwdRealpath,
+    });
+  };
+}
+
 function buildQuietLogger(): {
   error: (...m: unknown[]) => void;
   warn: (...m: unknown[]) => void;
@@ -167,6 +268,9 @@ export interface StartChannelDeps {
   workspaces: WorkspaceStore;
   controls: Controls;
   appPaths?: Pick<AppPaths, 'secretsFile' | 'keystoreSaltFile' | 'mediaDir'>;
+  bootstrapSummary?: string;
+  bootstrapThreadId?: string;
+  bootstrapWorkspace?: string;
 }
 
 export async function startChannel(deps: StartChannelDeps): Promise<BridgeChannel> {
@@ -196,6 +300,13 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       })
     : undefined;
   const activePolicyFingerprints = new Map<string, string>();
+  const sendFirstMessageBootstrapSummary = createFirstMessageBootstrapSummarySender(
+    deps.bootstrapSummary,
+  );
+  const bindFirstMessageBootstrapSession = createFirstMessageBootstrapSessionBinder({
+    threadId: deps.bootstrapThreadId,
+    workspace: deps.bootstrapWorkspace,
+  });
 
   const opts: LarkChannelOptions = {
     appId: cfg.accounts.app.id,
@@ -296,6 +407,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           chatModeCache,
           executor,
           pool,
+          sendFirstMessageBootstrapSummary,
+          bindFirstMessageBootstrapSession,
         }),
       ).catch((err) => log.fail('intake', err));
     },
@@ -492,6 +605,8 @@ interface IntakeDeps {
   chatModeCache: ChatModeCache;
   executor: RunExecutor;
   pool: ProcessPool;
+  sendFirstMessageBootstrapSummary?: FirstMessageBootstrapSummarySender;
+  bindFirstMessageBootstrapSession?: FirstMessageBootstrapSessionBinder;
 }
 
 async function intakeMessage(deps: IntakeDeps): Promise<void> {
@@ -508,6 +623,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     chatModeCache,
     executor,
     pool,
+    sendFirstMessageBootstrapSummary,
+    bindFirstMessageBootstrapSession,
   } = deps;
   const preview = msg.content.length > 80 ? `${msg.content.slice(0, 80)}…` : msg.content;
   // Resolve scope (and underlying chat mode) once at intake — every
@@ -557,6 +674,17 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     log.info('intake', 'skip-no-mention', { scope, chatType: msg.chatType });
     return;
   }
+
+  await bindFirstMessageBootstrapSession?.({
+    msg,
+    scope,
+    chatMode,
+    workspaces,
+    sessionCatalog,
+    controls,
+    access: accessDecision,
+  });
+  await sendFirstMessageBootstrapSummary?.({ channel, msg, chatMode });
 
   const handled = await tryHandleCommand({
     channel,

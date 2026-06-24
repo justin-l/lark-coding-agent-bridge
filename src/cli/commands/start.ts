@@ -77,6 +77,9 @@ export interface StartOptions {
   appSecret?: string;
   tenant?: string;
   skipCheckLarkCli?: boolean;
+  bootstrapSummary?: string;
+  bootstrapThreadId?: string;
+  bootstrapWorkspace?: string;
   confirmStopRuntimeLockProcess?: (err: RuntimeLockConflictError) => boolean | Promise<boolean>;
   stopRuntimeLockProcess?: (meta: RuntimeLockMeta) => StopProcessEntryResult | Promise<StopProcessEntryResult>;
 }
@@ -274,6 +277,9 @@ export async function runStart(opts: StartOptions): Promise<void> {
                   workspaces,
                   controls: nextControls,
                   appPaths: nextRuntime.appPaths,
+                  bootstrapSummary: opts.bootstrapSummary,
+                  bootstrapThreadId: opts.bootstrapThreadId,
+                  bootstrapWorkspace: opts.bootstrapWorkspace,
                 });
                 console.log('[restart] disconnecting old bridge...');
                 try {
@@ -330,6 +336,9 @@ export async function runStart(opts: StartOptions): Promise<void> {
           workspaces,
           controls,
           appPaths,
+          bootstrapSummary: opts.bootstrapSummary,
+          bootstrapThreadId: opts.bootstrapThreadId,
+          bootstrapWorkspace: opts.bootstrapWorkspace,
         });
 
         // Backfill the bot's display name into the registry once WS handshake is
@@ -426,6 +435,7 @@ export function createRuntimeAgent(
     return new CodexAdapter({
       binary: codex.binaryPath,
       profileStateDir: appPaths.profileDir,
+      executionMode: codex.executionMode ?? 'desktop',
       ...(codex.codexHome ? { codexHome: codex.codexHome } : {}),
       inheritCodexHome: codex.inheritCodexHome === true,
       ignoreUserConfig: codex.ignoreUserConfig === true,

@@ -30,7 +30,7 @@ export interface CodexThreadHistoryEntry {
 
 export interface ListCodexThreadHistoryOptions {
   binary: string;
-  cwd: string;
+  cwd?: string;
   limit: number;
   profileStateDir: string;
   codexHome?: string;
@@ -155,7 +155,7 @@ export async function listCodexThreadHistory(
 
     try {
       child.stdin.write(
-        `${JSON.stringify(initializeRequest())}\n${JSON.stringify(listRequest(options))}\n`,
+        `${JSON.stringify(initializeRequest())}\n${JSON.stringify(initializedNotification())}\n${JSON.stringify(listRequest(options))}\n`,
         'utf8',
         (err?: Error | null) => {
           if (err) fail(err);
@@ -199,19 +199,26 @@ function initializeRequest() {
   };
 }
 
+function initializedNotification() {
+  return {
+    method: 'initialized',
+  };
+}
+
 function listRequest(options: ListCodexThreadHistoryOptions) {
+  const params: Record<string, unknown> = {
+    limit: options.limit,
+    sortKey: 'updated_at',
+    sortDirection: 'desc',
+    archived: false,
+    useStateDbOnly: options.useStateDbOnly ?? true,
+    sourceKinds: [...(options.sourceKinds ?? DEFAULT_SOURCE_KINDS)],
+  };
+  if (options.cwd) params.cwd = options.cwd;
   return {
     method: 'thread/list',
     id: 2,
-    params: {
-      limit: options.limit,
-      sortKey: 'updated_at',
-      sortDirection: 'desc',
-      archived: false,
-      cwd: options.cwd,
-      useStateDbOnly: options.useStateDbOnly ?? true,
-      sourceKinds: [...(options.sourceKinds ?? DEFAULT_SOURCE_KINDS)],
-    },
+    params,
   };
 }
 

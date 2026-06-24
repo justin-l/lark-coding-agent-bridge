@@ -33,6 +33,7 @@ export interface SandboxConfig {
 
 export interface CodexConfig {
   binaryPath: string;
+  executionMode?: 'desktop' | 'cli';
   realpath?: string;
   version?: string;
   sha256?: string;
@@ -272,6 +273,7 @@ function normalizeWorkspaces(input: {
 function normalizeCodex(input: CodexConfig & { flags?: unknown }): CodexConfig {
   const codex: CodexConfig = {
     binaryPath: input.binaryPath,
+    executionMode: input.executionMode === 'cli' ? 'cli' : 'desktop',
     ...(typeof input.realpath === 'string' ? { realpath: input.realpath } : {}),
     ...(typeof input.version === 'string' ? { version: input.version } : {}),
     ...(typeof input.sha256 === 'string' ? { sha256: input.sha256 } : {}),

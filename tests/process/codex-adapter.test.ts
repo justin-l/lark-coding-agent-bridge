@@ -181,6 +181,65 @@ describe('CodexAdapter process contract', () => {
     );
   });
 
+  it('can run through Codex Desktop app-server and keeps bridge instructions out of the user turn', async () => {
+    const fake = await createFakeCodexAppServer();
+    cleanup.push(fake.dir);
+    const cwd = await realpath(fake.dir);
+
+    const run = new CodexAdapter({
+      binary: fake.path,
+      profileStateDir: fake.dir,
+      executionMode: 'desktop',
+      sandbox: 'workspace-write',
+      larkChannel: {
+        profile: 'codex-dev',
+        rootDir: join(fake.dir, 'channel-home'),
+      },
+    }).run({
+      runId: 'run-desktop',
+      prompt: '来自飞书的消息',
+      cwd,
+      images: [join(fake.dir, 'image.png')],
+    });
+
+    expect(await collect(run.events)).toEqual([
+      { type: 'system', threadId: 'desktop-thread', cwd },
+      { type: 'text', delta: 'desktop reply' },
+      { type: 'done', threadId: 'desktop-thread', terminationReason: 'normal' },
+    ]);
+
+    const requests = JSON.parse(await readFile(fake.recordPath, 'utf8')) as Array<{
+      method: string;
+      params?: Record<string, unknown>;
+    }>;
+    expect(requests.map((request) => request.method)).toEqual([
+      'initialize',
+      'initialized',
+      'thread/start',
+      'turn/start',
+    ]);
+    const threadStart = requests.find((request) => request.method === 'thread/start')?.params;
+    expect(threadStart).toMatchObject({
+      cwd,
+      approvalPolicy: 'never',
+      sandbox: 'workspace-write',
+      threadSource: 'user',
+    });
+    expect(String(threadStart?.developerInstructions)).toContain('lark-channel-bridge 运行约定');
+
+    const turnStart = requests.find((request) => request.method === 'turn/start')?.params;
+    expect(turnStart).toMatchObject({
+      threadId: 'desktop-thread',
+      clientUserMessageId: 'run-desktop',
+      cwd,
+      approvalPolicy: 'never',
+    });
+    expect(turnStart?.input).toEqual([
+      { type: 'text', text: '来自飞书的消息', text_elements: [] },
+      { type: 'localImage', path: join(fake.dir, 'image.png') },
+    ]);
+  });
+
   it('lets per-run policy sandbox override the adapter default', async () => {
     const fake = await createFakeCodex({
       lines: [{ type: 'turn.completed' }],
@@ -422,6 +481,54 @@ async function collect(events: AsyncIterable<AgentEvent>): Promise<AgentEvent[]>
   const out: AgentEvent[] = [];
   for await (const event of events) out.push(event);
   return out;
+}
+
+async function createFakeCodexAppServer(): Promise<FakeBinary> {
+  const dir = await mkdtemp(join(tmpdir(), 'codex-app-server-test-'));
+  const path = join(dir, 'fake-codex-app-server.mjs');
+  const recordPath = join(dir, 'requests.json');
+  await writeFile(
+    recordPath,
+    '[]',
+    'utf8',
+  );
+  await writeFile(
+    path,
+    [
+      '#!/usr/bin/env node',
+      'import { readFileSync, writeFileSync } from "node:fs";',
+      'import { createInterface } from "node:readline";',
+      `const recordPath = ${JSON.stringify(recordPath)};`,
+      'function record(msg) {',
+      '  const current = JSON.parse(readFileSync(recordPath, "utf8"));',
+      '  current.push(msg);',
+      '  writeFileSync(recordPath, JSON.stringify(current));',
+      '}',
+      'function send(msg) { console.log(JSON.stringify(msg)); }',
+      'const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });',
+      'rl.on("line", (line) => {',
+      '  if (!line.trim()) return;',
+      '  const msg = JSON.parse(line);',
+      '  record(msg);',
+      '  if (msg.method === "initialize") {',
+      '    send({ id: msg.id, result: { userAgent: "Codex Desktop/test", codexHome: "/tmp/codex", platformFamily: "unix", platformOs: "macos" } });',
+      '  } else if (msg.method === "thread/start") {',
+      '    send({ id: msg.id, result: { thread: { id: "desktop-thread", turns: [] } } });',
+      '  } else if (msg.method === "turn/start") {',
+      '    send({ id: msg.id, result: { turn: { id: "turn-1", items: [], status: "inProgress", error: null } } });',
+      '    send({ method: "turn/started", params: { threadId: "desktop-thread", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } });',
+      '    send({ method: "item/agentMessage/delta", params: { threadId: "desktop-thread", turnId: "turn-1", itemId: "item-1", delta: "desktop reply" } });',
+      '    send({ method: "turn/completed", params: { threadId: "desktop-thread", turn: { id: "turn-1", items: [], status: "completed", error: null } } });',
+      '  } else if (msg.method === "turn/interrupt") {',
+      '    send({ id: msg.id, result: {} });',
+      '  }',
+      '});',
+      'process.on("SIGTERM", () => process.exit(0));',
+    ].join('\n'),
+    'utf8',
+  );
+  await chmod(path, 0o755);
+  return { path, dir, recordPath };
 }
 
 async function createFakeCodex(options: {

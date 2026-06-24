@@ -210,6 +210,64 @@ describe('agent-aware resume commands', () => {
     expect(lastMarkdown(h.channel)).toContain('已完成');
   });
 
+  it('lists Codex projects from Desktop thread cwd values and switches by project name', async () => {
+    const h = await createHarness('codex');
+    h.codexHistory.push(
+      codexThread('thread-current-project', 'current project prompt', 1_700_000_100_000, {
+        cwd: h.tmp.workspace,
+        name: 'Current Project Session',
+      }),
+      codexThread('thread-other-project', 'other project prompt', 1_700_000_000_000, {
+        cwd: h.tmp.profile,
+        name: 'Other Project Session',
+      }),
+    );
+
+    await expect(h.run('/project list')).resolves.toBe(true);
+
+    expect(lastMarkdown(h.channel)).toContain('Codex 项目');
+    expect(lastMarkdown(h.channel)).toContain('workspace');
+    expect(lastMarkdown(h.channel)).toContain('Current Project Session');
+
+    await expect(h.run('/project use profile')).resolves.toBe(true);
+
+    expect(h.workspaces.cwdFor('chat-1')).toMatch(/profile$/);
+    expect(lastMarkdown(h.channel)).toContain('已切换项目');
+  });
+
+  it('switches Codex sessions by name or short id and starts a new session', async () => {
+    const h = await createHarness('codex');
+    h.codexHistory.push(
+      codexThread('019ef35d-8378-7433-a93f-8dc7a504580a', 'lark prompt', 1_700_000_100_000, {
+        name: '排查 lark-cli 安装',
+      }),
+      codexThread('019ef345-1cab-7210-9331-5d23fee566fa', 'sso prompt', 1_700_000_000_000, {
+        name: '在这个目录下面有codex工作的session吗',
+      }),
+    );
+
+    await expect(h.run('/session list')).resolves.toBe(true);
+
+    expect(lastMarkdown(h.channel)).toContain('排查 lark-cli 安装');
+    expect(lastMarkdown(h.channel)).toContain('019ef35d');
+
+    await expect(h.run('/session use 排查 lark-cli')).resolves.toBe(true);
+
+    expect(h.catalog.activeFor(h.identity)).toMatchObject({
+      threadId: '019ef35d-8378-7433-a93f-8dc7a504580a',
+    });
+    expect(lastMarkdown(h.channel)).toContain('已切换 session');
+
+    await expect(h.run('/session use 019ef345')).resolves.toBe(true);
+    expect(h.catalog.activeFor(h.identity)).toMatchObject({
+      threadId: '019ef345-1cab-7210-9331-5d23fee566fa',
+    });
+
+    await expect(h.run('/session new')).resolves.toBe(true);
+    expect(h.catalog.activeFor(h.identity)).toBeUndefined();
+    expect(lastMarkdown(h.channel)).toContain('新的 Codex Desktop session');
+  });
+
   it('resumes a Codex history selection from the card button callback', async () => {
     const h = await createHarness('codex');
     h.codexHistory.push(codexThread('thread-alpha-secret', 'alpha prompt', 1_700_000_100_000));
@@ -488,14 +546,16 @@ function codexThread(
   threadId: string,
   preview: string,
   updatedAtMs: number,
+  opts: { cwd?: string; name?: string } = {},
 ): CodexThreadHistoryEntry {
   return {
     threadId,
     sessionId: threadId,
     preview,
-    cwd: '/tmp/workspace',
+    cwd: opts.cwd ?? '/tmp/workspace',
     createdAtMs: updatedAtMs - 1000,
     updatedAtMs,
     source: 'exec',
+    ...(opts.name ? { name: opts.name } : {}),
   };
 }

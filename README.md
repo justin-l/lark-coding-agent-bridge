@@ -109,11 +109,21 @@ lark-channel-bridge status --profile codex
 
 ```text
 lark-channel-bridge run [--profile <name>] [--agent claude|codex] [--workspace <path>] [-c <config>]
+                        [--bootstrap-summary <markdown>] [--bootstrap-thread-id <threadId>]
+                        [--bootstrap-workspace <path>]
 lark-channel-bridge migrate [--profile <name>] [--agent claude|codex]
 lark-channel-bridge ps
 lark-channel-bridge kill <id|#>
 lark-channel-bridge --help
 ```
+
+`--bootstrap-summary`, `--bootstrap-thread-id`, and `--bootstrap-workspace` are
+useful when starting the bridge from a Codex Desktop thread. Capture
+`CODEX_THREAD_ID` and the pre-launch `pwd` in the Codex turn that issued the
+start command; do not hard-code a thread id or path from a previous run. The
+bridge waits for the first allowed Feishu/Lark message, binds that chat to the
+provided Desktop thread and workspace, sends the summary into the same chat, then
+continues with the normal reply to the message.
 
 `profile use <name>` changes the profile used by later default starts. Use these profile management commands when running separate Claude / Codex bots, connecting multiple PersonalAgent apps, or doing scripted deployment:
 
@@ -138,6 +148,11 @@ If a profile was created with the wrong agent kind, stop or unregister any match
 |---|---|
 | `/new`, `/reset` | Clear the current session |
 | `/cd <path>` | Switch working directory and reset the session |
+| `/project list` | List Codex Desktop projects inferred from recent thread working directories |
+| `/project use <name\|#\|path>` | Switch project and reset the current session binding |
+| `/session list` | List Codex Desktop sessions in the current project |
+| `/session use <name\|#\|short-id>` | Switch to a Codex Desktop session by display name, list index, or short thread id |
+| `/session new` | Clear the current Codex session binding; the next normal message creates a new session |
 | `/ws list` | List named workspaces |
 | `/ws save <name>` | Save the current working directory as a named workspace |
 | `/ws use <name>` | Switch to a named workspace |

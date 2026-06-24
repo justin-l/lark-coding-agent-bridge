@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute } from 'node:path';
+import { basename, dirname, isAbsolute } from 'node:path';
 import type { LarkChannel, NormalizedMessage } from '@larksuite/channel';
 import { claudeCapability, codexCapability } from '../agent/capability';
 import type { AgentAdapter } from '../agent/types';
@@ -161,6 +161,8 @@ const handlers: Record<string, Handler> = {
   '/new': handleNew,
   '/reset': handleNew,
   '/cd': handleCd,
+  '/project': handleProject,
+  '/session': handleSession,
   '/ws': handleWs,
   '/resume': handleResume,
   '/status': handleStatus,
@@ -191,6 +193,8 @@ const ADMIN_COMMANDS = new Set([
   '/reconnect',
   '/doctor',
   '/cd',
+  '/project',
+  '/session',
   '/ws',
   '/invite',
   '/remove',
@@ -401,6 +405,315 @@ async function handleWs(args: string, ctx: CommandContext): Promise<void> {
     default:
       await reply(ctx, '用法：`/ws [list|save <name>|use <name>|remove <name>]`');
   }
+}
+
+async function handleProject(args: string, ctx: CommandContext): Promise<void> {
+  if (ctx.controls.profileConfig.agentKind !== 'codex') {
+    await reply(ctx, '`/project` 目前只支持 Codex profile。');
+    return;
+  }
+  const parts = args.trim().split(/\s+/).filter(Boolean);
+  const sub = parts[0] ?? 'list';
+  const rest = parts.slice(1).join(' ').trim();
+
+  switch (sub) {
+    case '':
+    case 'list':
+      return handleProjectList(ctx);
+    case 'use':
+      return handleProjectUse(rest, ctx);
+    default:
+      return handleProjectUse(args.trim(), ctx);
+  }
+}
+
+async function handleProjectList(ctx: CommandContext): Promise<void> {
+  const projects = await listCodexProjects(ctx, 80);
+  if (projects.length === 0) {
+    await reply(ctx, '没有找到 Codex Desktop 项目。先在 Codex Desktop/CLI 中打开或创建一个 session。');
+    return;
+  }
+  const current = effectiveWorkspaceCwd(ctx);
+  const rows = projects.slice(0, 20).map((project, index) => {
+    const marker = project.cwd === current ? ' ← 当前' : '';
+    const latest = project.latestName ? `\n   最近 session: ${project.latestName}` : '';
+    return `${index + 1}. **${project.name}**${marker}\n   \`${project.cwd}\`${latest}`;
+  });
+  await reply(
+    ctx,
+    [
+      '📁 **Codex 项目**',
+      '',
+      rows.join('\n\n'),
+      '',
+      '使用 `/project use <名称|序号|路径>` 切换项目。',
+    ].join('\n'),
+  );
+}
+
+async function handleProjectUse(query: string, ctx: CommandContext): Promise<void> {
+  if (!query) {
+    await reply(ctx, '用法：`/project use <名称|序号|路径>`');
+    return;
+  }
+  const projects = await listCodexProjects(ctx, 100);
+  const selected = selectProject(projects, query);
+  if (!selected.ok) {
+    await reply(ctx, selected.message);
+    return;
+  }
+
+  const workspace = await resolveWorkingDirectory(selected.project.cwd);
+  if (!workspace.ok) {
+    await reply(ctx, workspace.userVisible);
+    return;
+  }
+  ctx.activeRuns.interrupt(ctx.scope);
+  if (ctx.sessionCatalog && ctx.sessionCatalogIdentity) {
+    ctx.sessionCatalog.archiveActive({ ...ctx.sessionCatalogIdentity, now: Date.now() });
+  }
+  ctx.workspaces.setCwd(ctx.scope, workspace.cwdRealpath);
+  ctx.sessions.clear(ctx.scope);
+  await reply(
+    ctx,
+    `✓ 已切换项目到 **${selected.project.name}**\n\`${workspace.cwdRealpath}\`\n\n使用 \`/session list\` 查看该项目下的 Codex session。`,
+  );
+}
+
+async function handleSession(args: string, ctx: CommandContext): Promise<void> {
+  if (ctx.controls.profileConfig.agentKind !== 'codex') {
+    await reply(ctx, '`/session` 目前只支持 Codex profile。');
+    return;
+  }
+  const parts = args.trim().split(/\s+/).filter(Boolean);
+  const sub = parts[0] ?? 'list';
+  const rest = parts.slice(1).join(' ').trim();
+
+  switch (sub) {
+    case '':
+    case 'list':
+      return handleSessionList(ctx);
+    case 'use':
+      return handleSessionUse(rest, ctx);
+    case 'new':
+    case 'create':
+      return handleSessionNew(rest, ctx);
+    default:
+      return handleSessionUse(args.trim(), ctx);
+  }
+}
+
+async function handleSessionList(ctx: CommandContext): Promise<void> {
+  const cwd = effectiveWorkspaceCwd(ctx);
+  if (!cwd) {
+    await reply(ctx, '请先使用 `/project use <名称>` 或 `/cd <path>` 选择项目。');
+    return;
+  }
+  const sessions = await listCodexResumeHistory(ctx, cwd, 20);
+  if (sessions.length === 0) {
+    await reply(ctx, `当前项目没有可见的 Codex session。\n\`${cwd}\``);
+    return;
+  }
+  const current = currentCodexThreadId(ctx);
+  const rows = sessions.map((session, index) => {
+    const name = codexThreadDisplayName(session);
+    const marker = session.threadId === current ? ' ← 当前' : '';
+    return `${index + 1}. **${name}**${marker}\n   id: \`${shortId(session.threadId)}\` · ${formatRelTime(session.updatedAtMs)} · ${session.source}`;
+  });
+  await reply(
+    ctx,
+    [
+      `🧵 **Codex sessions**`,
+      `项目: \`${cwd}\``,
+      '',
+      rows.join('\n\n'),
+      '',
+      '使用 `/session use <名称|序号|短ID>` 切换；使用 `/session new` 新建。名称不唯一时请用序号或短ID。',
+    ].join('\n'),
+  );
+}
+
+async function handleSessionUse(query: string, ctx: CommandContext): Promise<void> {
+  if (!query) {
+    await reply(ctx, '用法：`/session use <名称|序号|短ID>`');
+    return;
+  }
+  const cwd = effectiveWorkspaceCwd(ctx);
+  if (!cwd) {
+    await reply(ctx, '请先使用 `/project use <名称>` 或 `/cd <path>` 选择项目。');
+    return;
+  }
+  if (!ctx.sessionCatalog || !ctx.sessionCatalogIdentity) {
+    await reply(ctx, '当前上下文无法绑定 Codex session，请先确认项目工作目录可用。');
+    return;
+  }
+  const sessions = await listCodexResumeHistory(ctx, cwd, 50);
+  const selected = selectCodexSession(sessions, query);
+  if (!selected.ok) {
+    await reply(ctx, selected.message);
+    return;
+  }
+  ctx.activeRuns.interrupt(ctx.scope);
+  ctx.sessionCatalog.upsertActive({
+    scopeId: ctx.sessionCatalogIdentity.scopeId,
+    agentId: 'codex',
+    cwdRealpath: ctx.sessionCatalogIdentity.cwdRealpath,
+    policyFingerprint: ctx.sessionCatalogIdentity.policyFingerprint,
+    threadId: selected.session.threadId,
+  });
+  await reply(
+    ctx,
+    `✓ 已切换 session: **${codexThreadDisplayName(selected.session)}**\n\`${selected.session.threadId}\``,
+  );
+}
+
+async function handleSessionNew(_name: string, ctx: CommandContext): Promise<void> {
+  ctx.activeRuns.interrupt(ctx.scope);
+  if (ctx.sessionCatalog && ctx.sessionCatalogIdentity) {
+    ctx.sessionCatalog.archiveActive({ ...ctx.sessionCatalogIdentity, now: Date.now() });
+  }
+  ctx.sessions.clear(ctx.scope);
+  await reply(ctx, '✓ 已切换到新 session。下一条普通消息会创建新的 Codex Desktop session。');
+}
+
+interface CodexProjectSummary {
+  name: string;
+  cwd: string;
+  latestName?: string;
+  updatedAtMs: number;
+  count: number;
+}
+
+async function listCodexProjects(
+  ctx: CommandContext,
+  limit: number,
+): Promise<CodexProjectSummary[]> {
+  const codex = ctx.controls.profileConfig.codex;
+  const binary = codex?.binaryPath;
+  if (!binary) return [];
+  const provider = ctx.codexHistoryProvider ?? listCodexThreadHistory;
+  let threads: CodexThreadHistoryEntry[] = [];
+  try {
+    threads = await provider({
+      binary,
+      limit,
+      profileStateDir: commandProfilePaths(ctx).profileDir,
+      ...(codex.codexHome ? { codexHome: codex.codexHome } : {}),
+      ...(codex.inheritCodexHome !== undefined
+        ? { inheritCodexHome: codex.inheritCodexHome }
+        : {}),
+      useStateDbOnly: false,
+    });
+  } catch (err) {
+    log.warn('session', 'codex-project-list-failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return [];
+  }
+
+  const byCwd = new Map<string, CodexProjectSummary>();
+  for (const thread of threads) {
+    const name = projectNameForCwd(thread.cwd);
+    const current = byCwd.get(thread.cwd);
+    if (!current || thread.updatedAtMs > current.updatedAtMs) {
+      byCwd.set(thread.cwd, {
+        name,
+        cwd: thread.cwd,
+        latestName: codexThreadDisplayName(thread),
+        updatedAtMs: thread.updatedAtMs,
+        count: (current?.count ?? 0) + 1,
+      });
+    } else {
+      current.count += 1;
+    }
+  }
+  return [...byCwd.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+}
+
+function selectProject(
+  projects: CodexProjectSummary[],
+  query: string,
+): { ok: true; project: CodexProjectSummary } | { ok: false; message: string } {
+  const trimmed = query.trim();
+  const index = Number.parseInt(trimmed, 10);
+  if (Number.isFinite(index) && String(index) === trimmed && index >= 1 && index <= projects.length) {
+    return { ok: true, project: projects[index - 1]! };
+  }
+  const normalized = normalizeMatch(trimmed);
+  const matches = projects.filter((project) => {
+    const candidates = [project.name, project.cwd, project.latestName ?? ''].map(normalizeMatch);
+    return candidates.some((candidate) => candidate === normalized || candidate.includes(normalized));
+  });
+  if (matches.length === 1) return { ok: true, project: matches[0]! };
+  if (matches.length === 0) {
+    return { ok: false, message: `未找到项目：\`${query}\`。使用 \`/project list\` 查看可选项。` };
+  }
+  return {
+    ok: false,
+    message: [
+      `找到 ${matches.length} 个匹配项目，请用序号或更完整名称：`,
+      '',
+      matches.slice(0, 10).map((project, i) => `${i + 1}. **${project.name}**\n   \`${project.cwd}\``).join('\n\n'),
+    ].join('\n'),
+  };
+}
+
+function selectCodexSession(
+  sessions: CodexThreadHistoryEntry[],
+  query: string,
+): { ok: true; session: CodexThreadHistoryEntry } | { ok: false; message: string } {
+  const trimmed = query.trim();
+  const index = Number.parseInt(trimmed, 10);
+  if (Number.isFinite(index) && String(index) === trimmed && index >= 1 && index <= sessions.length) {
+    return { ok: true, session: sessions[index - 1]! };
+  }
+  const normalized = normalizeMatch(trimmed);
+  const matches = sessions.filter((session) => {
+    const candidates = [
+      session.threadId,
+      shortId(session.threadId),
+      session.name ?? '',
+      session.preview,
+      codexThreadDisplayName(session),
+    ].map(normalizeMatch);
+    return candidates.some((candidate) => candidate === normalized || candidate.includes(normalized));
+  });
+  if (matches.length === 1) return { ok: true, session: matches[0]! };
+  if (matches.length === 0) {
+    return { ok: false, message: `未找到 session：\`${query}\`。使用 \`/session list\` 查看可选项。` };
+  }
+  return {
+    ok: false,
+    message: [
+      `找到 ${matches.length} 个匹配 session，请用序号或短ID：`,
+      '',
+      matches
+        .slice(0, 10)
+        .map((session, i) => `${i + 1}. **${codexThreadDisplayName(session)}**\n   id: \`${shortId(session.threadId)}\``)
+        .join('\n\n'),
+    ].join('\n'),
+  };
+}
+
+function currentCodexThreadId(ctx: CommandContext): string | undefined {
+  if (!ctx.sessionCatalog || !ctx.sessionCatalogIdentity) return undefined;
+  return ctx.sessionCatalog.activeFor(ctx.sessionCatalogIdentity)?.threadId;
+}
+
+function codexThreadDisplayName(thread: CodexThreadHistoryEntry): string {
+  return thread.name || thread.preview || shortId(thread.threadId);
+}
+
+function projectNameForCwd(cwd: string): string {
+  return basename(cwd) || cwd;
+}
+
+function normalizeMatch(input: string): string {
+  return input.trim().toLowerCase();
+}
+
+function shortId(id: string): string {
+  return id.slice(0, 8);
 }
 
 async function handleWsList(ctx: CommandContext): Promise<void> {

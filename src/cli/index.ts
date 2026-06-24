@@ -45,6 +45,9 @@ program
   .option('--app-secret <secret>', 'App Secret for --app-id; prefer interactive input on shared machines')
   .option('--tenant <tenant>', 'tenant for --app-id (feishu or lark; default feishu)')
   .option('--skip-check-lark-cli', 'skip lark-cli pre-flight check (auto-install + bind)')
+  .option('--bootstrap-summary <markdown>', 'send startup summary before replying to the first received message')
+  .option('--bootstrap-thread-id <threadId>', 'bind the first received message to an existing Codex Desktop thread')
+  .option('--bootstrap-workspace <path>', 'bind the first received message to this project directory')
   .action(async (opts: {
     config?: string;
     profile?: string;
@@ -54,6 +57,9 @@ program
     appSecret?: string;
     tenant?: string;
     skipCheckLarkCli?: boolean;
+    bootstrapSummary?: string;
+    bootstrapThreadId?: string;
+    bootstrapWorkspace?: string;
   }) => {
     await runStart(opts);
   });

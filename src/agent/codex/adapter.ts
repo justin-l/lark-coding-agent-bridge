@@ -16,11 +16,13 @@ import type {
   AgentRunOptions,
 } from '../types';
 import { buildCodexArgs } from './argv';
+import { runCodexAppServer } from './app-server';
 import { CodexJsonlTranslator, type CodexFinishReason } from './jsonl';
 
 export interface CodexAdapterOptions {
   binary: string;
   profileStateDir: string;
+  executionMode?: 'desktop' | 'cli';
   codexHome?: string;
   inheritCodexHome?: boolean;
   ignoreUserConfig?: boolean;
@@ -38,6 +40,7 @@ export class CodexAdapter implements AgentAdapter {
 
   private readonly binary: string;
   private readonly profileStateDir: string;
+  private readonly executionMode: 'desktop' | 'cli';
   private readonly codexHome: string | undefined;
   private readonly inheritCodexHome: boolean;
   private readonly ignoreUserConfig: boolean;
@@ -50,6 +53,7 @@ export class CodexAdapter implements AgentAdapter {
   constructor(opts: CodexAdapterOptions) {
     this.binary = opts.binary;
     this.profileStateDir = opts.profileStateDir;
+    this.executionMode = opts.executionMode ?? 'cli';
     this.codexHome = opts.codexHome;
     this.inheritCodexHome = opts.inheritCodexHome !== false;
     this.ignoreUserConfig = opts.ignoreUserConfig === true;
@@ -91,6 +95,21 @@ export class CodexAdapter implements AgentAdapter {
   run(opts: AgentRunOptions): AgentRun {
     if (!opts.cwd) {
       throw new Error('cwd is required for CodexAdapter.run');
+    }
+    if (this.executionMode === 'desktop') {
+      return runCodexAppServer(
+        {
+          binary: this.binary,
+          profileStateDir: this.profileStateDir,
+          ...(this.codexHome ? { codexHome: this.codexHome } : {}),
+          inheritCodexHome: this.inheritCodexHome,
+          sandbox: this.sandbox,
+          larkChannel: this.larkChannel,
+          botIdentity: this.botIdentity,
+          stopGraceMs: this.defaultStopGraceMs,
+        },
+        opts,
+      );
     }
 
     const args = buildCodexArgs({
